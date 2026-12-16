@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { formatSuggestionTime, parseAISuggestions } from '../src/lib/ai-suggestions'
+import { formatSuggestionTime, parseAISuggestions } from '../src/lib/ai-suggestions.js'
 
 const maxVideoBytes = 2_900_000
 const maxRequestBytes = 4_000_000

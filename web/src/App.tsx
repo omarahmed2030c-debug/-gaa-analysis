@@ -11,7 +11,7 @@ import {
   type EventType,
   type MatchEvent,
 } from './lib/events'
-import { formatSuggestionTime, parseAISuggestions } from './lib/ai-suggestions'
+import { formatSuggestionTime, parseAISuggestions, readAIResponse } from './lib/ai-suggestions'
 
 type View = 'match' | 'review' | 'clips' | 'status'
 
@@ -213,12 +213,7 @@ function App() {
           durationSeconds,
         }),
       })
-      let payload: unknown
-      try {
-        payload = await response.json()
-      } catch {
-        throw new Error('The AI service returned an unreadable response.')
-      }
+      const payload = await readAIResponse(response)
       if (!response.ok) {
         const message = payload && typeof payload === 'object' && typeof (payload as Record<string, unknown>).error === 'string'
           ? (payload as { error: string }).error

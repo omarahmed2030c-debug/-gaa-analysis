@@ -9,6 +9,21 @@ export interface AISuggestion {
 
 const eventTypes = new Set<EventType>(['Kickout', 'Shot', 'Turnover', 'Free', 'Break'])
 
+export async function readAIResponse(response: Response): Promise<unknown> {
+  const body = await response.text()
+  try {
+    return JSON.parse(body)
+  } catch {
+    if (response.ok) throw new Error('The AI service returned an unreadable response.')
+
+    const errorCode = response.headers.get('x-vercel-error')
+    const requestId = response.headers.get('x-vercel-id')
+    const details = errorCode ? ` (${errorCode})` : ''
+    const reference = requestId ? ` Reference: ${requestId}.` : ''
+    throw new Error(`AI service failed with HTTP ${response.status}${details}.${reference}`)
+  }
+}
+
 export function parseAISuggestions(value: unknown, durationSeconds: number): AISuggestion[] {
   if (!value || typeof value !== 'object' || !Array.isArray((value as Record<string, unknown>).events)) {
     throw new Error('The model response did not contain an events list.')

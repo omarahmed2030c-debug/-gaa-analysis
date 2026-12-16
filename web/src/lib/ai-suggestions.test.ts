@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { formatSuggestionTime, parseAISuggestions } from './ai-suggestions'
+import { formatSuggestionTime, parseAISuggestions, readAIResponse } from './ai-suggestions'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -23,5 +23,19 @@ describe('AI suggestion response validation', () => {
     expect(() => parseAISuggestions({
       events: [{ type: 'Shot', timeSeconds: 46, confidence: 0.5, outcome: 'Point' }],
     }, 45.8)).toThrow('outside the video')
+  })
+
+  it('shows Vercel failure status and request ID for non-JSON responses', async () => {
+    const response = new Response('A server error has occurred', {
+      status: 500,
+      headers: {
+        'x-vercel-error': 'FUNCTION_INVOCATION_FAILED',
+        'x-vercel-id': 'cdg1::example',
+      },
+    })
+
+    await expect(readAIResponse(response)).rejects.toThrow(
+      'AI service failed with HTTP 500 (FUNCTION_INVOCATION_FAILED). Reference: cdg1::example.',
+    )
   })
 })
