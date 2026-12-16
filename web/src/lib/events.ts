@@ -13,8 +13,9 @@ export interface MatchEvent {
   status: EventStatus
   source: EventSource
   confidence: number | null
-  x: number
-  y: number
+  x: number | null
+  y: number | null
+  videoName?: string
 }
 
 const manualClipEvents: MatchEvent[] = [
@@ -95,8 +96,10 @@ export function isMatchEvent(value: unknown): value is MatchEvent {
     && typeof event.status === 'string' && validStatuses.has(event.status as EventStatus)
     && typeof event.source === 'string' && validSources.has(event.source as EventSource)
     && (event.confidence === null || (typeof event.confidence === 'number' && Number.isFinite(event.confidence) && event.confidence >= 0 && event.confidence <= 1))
-    && typeof event.x === 'number' && Number.isFinite(event.x) && event.x >= 0 && event.x <= 100
-    && typeof event.y === 'number' && Number.isFinite(event.y) && event.y >= 0 && event.y <= 100
+    && ((event.x === null && event.y === null)
+      || (typeof event.x === 'number' && Number.isFinite(event.x) && event.x >= 0 && event.x <= 100
+        && typeof event.y === 'number' && Number.isFinite(event.y) && event.y >= 0 && event.y <= 100))
+    && (event.videoName === undefined || typeof event.videoName === 'string')
 }
 
 export function formatEventTime(value: string): number | null {
@@ -110,7 +113,7 @@ function escapeCsv(value: string): string {
 }
 
 export function eventsToCsv(events: MatchEvent[]): string {
-  const header = ['id', 'type', 'time', 'player', 'team', 'outcome', 'status', 'source', 'confidence', 'pitch_x', 'pitch_y']
+  const header = ['id', 'type', 'time', 'player', 'team', 'outcome', 'status', 'source', 'confidence', 'pitch_x', 'pitch_y', 'video_name']
   const rows = events.map((event) => [
     event.id,
     event.type,
@@ -121,8 +124,9 @@ export function eventsToCsv(events: MatchEvent[]): string {
     event.status,
     event.source,
     event.confidence === null ? '' : String(event.confidence),
-    String(event.x),
-    String(event.y),
+    event.x === null ? '' : String(event.x),
+    event.y === null ? '' : String(event.y),
+    event.videoName ?? '',
   ])
   return [header, ...rows].map((row) => row.map(escapeCsv).join(',')).join('\r\n')
 }

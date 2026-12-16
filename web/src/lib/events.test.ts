@@ -46,6 +46,18 @@ describe('event exports and timestamps', () => {
     expect(events.map((event) => event.time)).toEqual(['00:13', '00:18', '00:28'])
   })
 
+  it('exports unknown AI pitch coordinates as blank rather than inventing locations', () => {
+    const event = {
+      ...getInitialEvents()[0],
+      x: null,
+      y: null,
+      source: 'ai_experimental' as const,
+      confidence: 0.4,
+    }
+
+    expect(eventsToCsv([event])).toContain('"ai_experimental","0.4","",""')
+  })
+
   it('replaces untouched legacy seeds while preserving edited and user-created events', () => {
     installLocalStorage()
     const initial = getInitialEvents()[0]

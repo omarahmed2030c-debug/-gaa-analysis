@@ -11,6 +11,7 @@ import {
   type EventType,
   type MatchEvent,
 } from './lib/events'
+import { formatSuggestionTime, parseAISuggestions } from './lib/ai-suggestions'
 
 type View = 'match' | 'review' | 'clips' | 'status'
 
@@ -61,6 +62,7 @@ function App() {
   const [editing, setEditing] = useState<MatchEvent | null | 'new'>(null)
   const [localVideo, setLocalVideo] = useState<File | null>(null)
   const [notice, setNotice] = useState('')
+  const [aiBusy, setAiBusy] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
   const uploadRef = useRef<HTMLInputElement>(null)
   const pendingEventRef = useRef<MatchEvent | null>(null)
@@ -83,6 +85,7 @@ function App() {
   const shots = events.filter((event) => event.type === 'Shot').length
   const breaks = events.filter((event) => event.type === 'Break').length
   const manualCount = events.filter((event) => event.source === 'manual').length
+  const aiCount = events.filter((event) => event.source === 'ai_experimental').length
   const selectedEvent = events.find((event) => event.id === selectedId) ?? events[0]
   const visibleEvents = events.filter((event) => {
     if (filter !== 'all' && event.status !== filter) return false
@@ -116,13 +119,15 @@ function App() {
     })
   }
 
-  function updateEvents(updater: (current: MatchEvent[]) => MatchEvent[]) {
+  function updateEvents(updater: (current: MatchEvent[]) => MatchEvent[]): boolean {
     const updated = updater(events)
     setEvents(updated)
     try {
       window.localStorage.setItem('gaa-demo-events-v2', JSON.stringify(updated))
+      return true
     } catch {
       setNotice('Could not save changes in this browser. Export your data to keep it.')
+      return false
     }
   }
 
@@ -132,8 +137,10 @@ function App() {
       setNotice('Sample timestamps are illustrative and are not linked to match footage.')
       return
     }
-    if (localVideo) {
-      setNotice('These manual timestamps refer to the bundled Commons clip. Switch back to the demo clip to seek them.')
+    const activeVideoName = localVideo?.name ?? 'gaelic-football-point.mp4'
+    const eventVideoName = event.videoName ?? 'gaelic-football-point.mp4'
+    if (eventVideoName !== activeVideoName) {
+      setNotice(`Load "${eventVideoName}" to seek this event. Its video is not currently selected.`)
       return
     }
     const video = videoRef.current
@@ -147,17 +154,22 @@ function App() {
   }
 
   function saveEvent(event: MatchEvent) {
-    updateEvents((current) => editing === 'new'
-      ? [event, ...current]
-      : current.map((item) => item.id === event.id ? event : item))
-    setSelectedId(event.id)
+    const savedEvent = editing === 'new'
+      ? { ...event, videoName: localVideo?.name ?? 'gaelic-football-point.mp4' }
+      : event
+    const saved = updateEvents((current) => editing === 'new'
+      ? [savedEvent, ...current]
+      : current.map((item) => item.id === savedEvent.id ? savedEvent : item))
+    setSelectedId(savedEvent.id)
     setEditing(null)
-    setNotice(editing === 'new' ? 'Manual event added.' : 'Event updated.')
+    setNotice(saved
+      ? (editing === 'new' ? 'Manual event added.' : 'Event updated.')
+      : 'Event changed in memory, but could not be saved. Export your data to keep it.')
   }
 
   function confirmEvent(event: MatchEvent) {
-    updateEvents((current) => current.map((item) => item.id === event.id ? { ...item, status: 'confirmed' } : item))
-    setNotice('Event confirmed.')
+    const saved = updateEvents((current) => current.map((item) => item.id === event.id ? { ...item, status: 'confirmed' } : item))
+    setNotice(saved ? 'Event confirmed.' : 'Event confirmed in memory, but could not be saved. Export your data to keep it.')
   }
 
   function handleUpload(file?: File) {
@@ -167,6 +179,94 @@ function App() {
       return
     }
     setLocalVideo(file)
+  }
+
+  async function requestAiSuggestions() {
+    if (aiBusy) return
+    setAiBusy(true)
+    try {
+      let video = localVideo
+      if (!video) {
+        const response = await fetch('/media/gaelic-football-point.mp4')
+        if (!response.ok) throw new Error('Could not load the demo video.')
+        const blob = await response.blob()
+        video = new File([blob], 'gaelic-football-point.mp4', { type: blob.type || 'video/mp4' })
+      }
+
+      if (!['video/mp4', 'video/webm'].includes(video.type)) {
+        throw new Error('AI suggestions support MP4 and WebM files only.')
+      }
+      if (video.size > 2_900_000) {
+        throw new Error('AI suggestions are limited to videos under 2.9 MB for this demo.')
+      }
+
+      const durationSeconds = await getVideoDuration(videoRef.current, !localVideo)
+      if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) throw new Error('The selected video duration could not be verified.')
+      if (durationSeconds > 60) throw new Error('AI suggestions are limited to videos of 60 seconds or less.')
+
+      const response = await fetch('/api/ai-suggest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoBase64: await arrayBufferToBase64(await video.arrayBuffer()),
+          mimeType: video.type,
+          durationSeconds,
+        }),
+      })
+      let payload: unknown
+      try {
+        payload = await response.json()
+      } catch {
+        throw new Error('The AI service returned an unreadable response.')
+      }
+      if (!response.ok) {
+        const message = payload && typeof payload === 'object' && typeof (payload as Record<string, unknown>).error === 'string'
+          ? (payload as { error: string }).error
+          : `AI suggestions failed (HTTP ${response.status}).`
+        throw new Error(message)
+      }
+
+      const result = payload as { events?: unknown; usage?: { inputTokens?: unknown; outputTokens?: unknown } }
+      const suggestions = parseAISuggestions({ events: result.events }, durationSeconds)
+      if (suggestions.length === 0) {
+        setNotice('Gemini returned no visible event suggestions. No events were added.')
+        return
+      }
+
+      const addedEvents: MatchEvent[] = suggestions.map((suggestion) => ({
+        id: crypto.randomUUID(),
+        type: suggestion.type,
+        time: formatSuggestionTime(suggestion.timeSeconds),
+        timeSeconds: suggestion.timeSeconds,
+        player: 'Unidentified',
+        team: 'Unknown',
+        outcome: suggestion.outcome,
+        status: 'needs_review',
+        source: 'ai_experimental',
+        confidence: suggestion.confidence,
+        x: null,
+        y: null,
+        videoName: video.name,
+      }))
+      const saved = updateEvents((current) => [...addedEvents, ...current])
+      setSelectedId(addedEvents[0].id)
+      setFilter('needs_review')
+      setTypeFilter('')
+      setView('review')
+
+      const inputTokens = result.usage?.inputTokens
+      const outputTokens = result.usage?.outputTokens
+      const estimate = typeof inputTokens === 'number' && typeof outputTokens === 'number'
+        ? ` Approx. paid-tier model cost: $${((inputTokens * 0.3 + outputTokens * 2.5) / 1_000_000).toFixed(4)}.`
+        : ''
+      setNotice(saved
+        ? `Added ${addedEvents.length} AI experimental suggestion${addedEvents.length === 1 ? '' : 's'} to the review queue. Confidence is uncalibrated.${estimate}`
+        : 'AI suggestions are in this browser session but could not be saved. Export your data to keep them.')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'AI suggestions failed unexpectedly.')
+    } finally {
+      setAiBusy(false)
+    }
   }
 
   return (
@@ -195,9 +295,9 @@ function App() {
         <div className="sidebar-spacer" />
         <section className="experiment-card">
           <div className="experiment-top"><span className="status-dot" /> EXPERIMENT</div>
-          <h3>Kickout detection</h3>
-          <p>AI event detection is not enabled. The demo clip is manually tagged.</p>
-          <span className="experiment-state">Planned · not tested</span>
+          <h3>AI event suggestions</h3>
+          <p>Optional short-clip suggestions go to the analyst review queue.</p>
+          <span className="experiment-state">Experimental · uncalibrated</span>
         </section>
         <div className="sidebar-foot">
           <span className="avatar">JD</span>
@@ -228,8 +328,8 @@ function App() {
 
           <div className="data-notice">
             <span className="notice-icon">i</span>
-            <p><strong>Manually tagged clip.</strong> Player identities and unclear outcomes are left unassigned; no AI detection has run.</p>
-            <span className="notice-legend"><i className="legend-manual" /> Manual annotations</span>
+            <p><strong>{aiCount ? `${aiCount} AI experimental result${aiCount === 1 ? '' : 's'} in this browser.` : 'Manually tagged clip.'}</strong> AI confidence is uncalibrated; review every suggestion before use.</p>
+            <span className="notice-legend"><i className="legend-manual" /> Manual <i className="legend-ai" /> AI experimental</span>
           </div>
 
           {view === 'match' && (
@@ -244,7 +344,7 @@ function App() {
           {view === 'clips' ? (
             <section className="clip-library-layout">
               <div className="panel clip-library-panel">
-                <PanelHeading title="Manual event tags" subtitle={`${events.length} timestamped moments · this clip only`} />
+                <PanelHeading title="Clip events" subtitle={`${events.length} timestamped moments · this clip only`} />
                 <div className="clip-list">
                   {events.map((event) => (
                     <button className={`clip-row ${selectedId === event.id ? 'selected' : ''}`} key={event.id} onClick={() => chooseEvent(event)}>
@@ -264,6 +364,8 @@ function App() {
                 uploadRef={uploadRef}
                 onUpload={handleUpload}
                 onClear={() => setLocalVideo(null)}
+                onAiSuggest={requestAiSuggestions}
+                aiBusy={aiBusy}
               />
             </section>
           ) : view === 'match' ? (
@@ -287,6 +389,8 @@ function App() {
                   uploadRef={uploadRef}
                   onUpload={handleUpload}
                   onClear={() => setLocalVideo(null)}
+                  onAiSuggest={requestAiSuggestions}
+                  aiBusy={aiBusy}
                 />
               </section>
 
@@ -302,7 +406,7 @@ function App() {
                     {events.filter((event) => event.status === 'needs_review').slice(0, 4).map((event) => (
                       <QueueRow key={event.id} event={event} selected={selectedEvent?.id === event.id} onSelect={() => chooseEvent(event)} onEdit={() => setEditing(event)} />
                     ))}
-                    {reviewCount === 0 && <div className="empty-state">All clip tags are confirmed. No AI suggestions are present.</div>}
+                    {reviewCount === 0 && <div className="empty-state">{aiCount ? 'No events are waiting for review.' : 'No events need review; no AI suggestions have been added.'}</div>}
                   </div>
                 </section>
               </section>
@@ -313,7 +417,7 @@ function App() {
           ) : view === 'review' ? (
             <section className="panel full-event-panel">
               <div className="table-heading">
-                <PanelHeading title="Events to review" subtitle={`${reviewCount} manually tagged clip events`} />
+                <PanelHeading title="Events to review" subtitle={`${reviewCount} events awaiting analyst review`} />
                 <div className="filter-control" role="group" aria-label="Filter by status">
                   {(['all', 'needs_review', 'confirmed'] as const).map((value) => (
                     <button className={filter === value ? 'chosen' : ''} key={value} onClick={() => setFilter(value)}>
@@ -368,6 +472,46 @@ function Metric({ label, value, detail, accent }: { label: string; value: string
   return <article className={`metric-card metric-${accent}`}><div className="metric-label">{label}<span className="metric-dot" /></div><strong>{value}</strong><small>{detail}</small></article>
 }
 
+async function getVideoDuration(video: HTMLVideoElement | null, isBundledVideo: boolean): Promise<number> {
+  if (!video) {
+    if (isBundledVideo) return clipDurationSeconds
+    throw new Error('Wait for the selected video to load before requesting AI suggestions.')
+  }
+  if (Number.isFinite(video.duration)) return video.duration
+
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      video.removeEventListener('loadedmetadata', onLoaded)
+      video.removeEventListener('error', onError)
+      window.clearTimeout(timeout)
+    }
+    const onLoaded = () => {
+      cleanup()
+      resolve(video.duration)
+    }
+    const onError = () => {
+      cleanup()
+      reject(new Error('The selected video metadata could not be loaded.'))
+    }
+    const timeout = window.setTimeout(() => {
+      cleanup()
+      reject(new Error('Timed out while reading the video duration.'))
+    }, 10_000)
+    video.addEventListener('loadedmetadata', onLoaded, { once: true })
+    video.addEventListener('error', onError, { once: true })
+  })
+}
+
+async function arrayBufferToBase64(buffer: ArrayBuffer): Promise<string> {
+  const bytes = new Uint8Array(buffer)
+  const chunkSize = 0x6000
+  const chunks: string[] = []
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    chunks.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))))
+  }
+  return chunks.join('')
+}
+
 function teamLabel(team: MatchEvent['team']) {
   if (team === 'Home') return 'Detroit'
   if (team === 'Away') return 'Cleveland'
@@ -393,7 +537,7 @@ function EventBreakdown({ events }: { events: MatchEvent[] }) {
 
   return (
     <section className="panel breakdown-panel">
-      <PanelHeading title="Event mix" subtitle="Manually tagged moments in this clip" action={<span className="chart-total">{events.length} tags</span>} />
+      <PanelHeading title="Event mix" subtitle="Visible events in this clip" action={<span className="chart-total">{events.length} tags</span>} />
       <div className="bar-chart">
         {counts.map(({ type, count }) => (
           <div className="bar-row" key={type}>
@@ -411,8 +555,8 @@ function EventBreakdown({ events }: { events: MatchEvent[] }) {
 function TimelinePanel({ events, selectedId, onSelect }: { events: MatchEvent[]; selectedId: string; onSelect: (event: MatchEvent) => void }) {
   return (
     <section className="panel timeline-panel">
-      <PanelHeading title="Clip timeline" subtitle="Select a marker to jump to that manually tagged moment" action={<span className="clip-length">00:46</span>} />
-      <div className="timeline-track" role="group" aria-label="Manually tagged event timeline">
+      <PanelHeading title="Clip timeline" subtitle="Select an event marker to jump to that moment" action={<span className="clip-length">00:46</span>} />
+      <div className="timeline-track" role="group" aria-label="Clip event timeline">
         <div className="timeline-rail" />
         {events.map((event) => (
           <button
@@ -453,6 +597,8 @@ function FeatureStatus() {
       status: 'Experimental',
       description: 'Useful for demonstration, not calibrated for analysis',
       items: [
+        ['AI Suggest', 'Run a short MP4/WebM through Gemini and place returned candidates in the review queue. Rate-limit and API key setup required.'],
+        ['AI confidence', 'Model-reported scores are not calibrated accuracy probabilities; every result needs analyst review.'],
         ['Pitch map positions', 'Hand-entered approximate coordinates; no camera calibration or tracking.'],
         ['Short-clip summaries', 'Counts describe this highlight only and should not be read as match statistics.'],
       ],
@@ -461,9 +607,9 @@ function FeatureStatus() {
       status: 'Planned',
       description: 'Not implemented or tested against match footage',
       items: [
-        ['AI event detection', 'Kickouts and other events remain planned until a representative test set is evaluated.'],
+        ['Reliable event detection', 'This experimental model call is not a validated detector; no accuracy claim has been tested.'],
         ['Player identification', 'No automatic player tracking or jersey recognition is active.'],
-        ['Automatic clips and seasons', 'Clip extraction and multi-match/season analytics are future work.'],
+        ['Pitch coordinates, clips, and seasons', 'No camera calibration, automated clip extraction, or multi-match analytics is active.'],
       ],
     },
   ]
@@ -472,7 +618,7 @@ function FeatureStatus() {
     <section className="status-page">
       <div className="status-intro">
         <span className="status-intro-mark"><Icon name="activity" /></span>
-        <div><h2>Honest status, no hidden automation</h2><p>Only analyst-entered tags are shown in this demo. No AI detection has been run.</p></div>
+        <div><h2>Honest status, no hidden automation</h2><p>AI suggestions are opt-in and remain unverified until an analyst reviews them.</p></div>
       </div>
       <div className="status-grid">
         {groups.map((group) => (
@@ -507,6 +653,7 @@ function PitchMap({ events, selectedId, onSelect }: { events: MatchEvent[]; sele
         <path d="M143 28a190 190 0 0 0 0 384M657 28a190 190 0 0 1 0 384" className="pitch-line" />
         <path d="M28 202h-12v36h12M772 202h12v36h-12" className="pitch-line pitch-goal" />
         {events.map((event) => {
+          if (event.x === null || event.y === null) return null
           const x = 28 + (event.x / 100) * 744
           const y = 28 + (event.y / 100) * 384
           return (
@@ -569,7 +716,7 @@ function EventTable({ events, selectedId, onSelect, onEdit, onConfirm }: {
   )
 }
 
-function VideoPanel({ event, objectUrl, localVideo, videoRef, uploadRef, onUpload, onClear }: {
+function VideoPanel({ event, objectUrl, localVideo, videoRef, uploadRef, onUpload, onClear, onAiSuggest, aiBusy }: {
   event?: MatchEvent
   objectUrl: string
   localVideo: File | null
@@ -577,6 +724,8 @@ function VideoPanel({ event, objectUrl, localVideo, videoRef, uploadRef, onUploa
   uploadRef: RefObject<HTMLInputElement | null>
   onUpload: (file?: File) => void
   onClear: () => void
+  onAiSuggest: () => void
+  aiBusy: boolean
 }) {
   return (
     <div className="panel video-panel">
@@ -587,8 +736,14 @@ function VideoPanel({ event, objectUrl, localVideo, videoRef, uploadRef, onUploa
         <span>Video: Michael Barera · <a href="https://commons.wikimedia.org/wiki/File:Detroit_Wolfetones_v._Cleveland_St._Jarlath%27s_video.ogv" target="_blank" rel="noreferrer">Wikimedia Commons</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a></span>
       </div>}
       {localVideo
-        ? <div className="local-video-note">{localVideo.name} · local preview only; the bundled event tags still refer to the demo clip</div>
+        ? <div className="local-video-note">{localVideo.name} · preview stays in this browser; AI Suggest sends it to Google Gemini</div>
         : <div className="video-actions"><button className="text-action" onClick={() => uploadRef.current?.click()}>Preview another local video</button><input ref={uploadRef} className="visually-hidden" type="file" accept="video/*" onChange={(change) => onUpload(change.target.files?.[0])} /></div>}
+      <div className="ai-suggest-row">
+        <button className="button button-secondary" onClick={onAiSuggest} disabled={aiBusy} aria-busy={aiBusy}>
+          <Icon name="activity" />{aiBusy ? 'Analyzing…' : 'AI Suggest'} <span className="ai-label">Experimental</span>
+        </button>
+        <p>Opt-in upload to Google Gemini · only send permitted footage; free-tier data may improve Google products · 60 sec / 2.9 MB max</p>
+      </div>
       {event && <div className="selected-event-detail"><span className={`clip-type-dot type-${event.type.toLowerCase()}`} /><div><strong>{event.type}</strong><small>{event.outcome} · {event.player}</small></div><SourceBadge source={event.source} /></div>}
     </div>
   )
@@ -601,17 +756,19 @@ function EventEditor({ event, onClose, onSave }: { event: MatchEvent | null; onC
   const [team, setTeam] = useState<'Home' | 'Away' | 'Unknown'>(event?.team ?? 'Home')
   const [outcome, setOutcome] = useState(event?.outcome ?? '')
   const [status, setStatus] = useState<EventStatus>(event?.status ?? 'needs_review')
-  const [x, setX] = useState(String(event?.x ?? 50))
-  const [y, setY] = useState(String(event?.y ?? 50))
+  const [x, setX] = useState(event ? (event.x === null ? '' : String(event.x)) : '50')
+  const [y, setY] = useState(event ? (event.y === null ? '' : String(event.y)) : '50')
   const [error, setError] = useState('')
 
   function submit(formEvent: FormEvent<HTMLFormElement>) {
     formEvent.preventDefault()
     const seconds = formatEventTime(time)
-    const numericX = Number(x)
-    const numericY = Number(y)
-    if (seconds === null || !player.trim() || !outcome.trim() || !Number.isFinite(numericX) || !Number.isFinite(numericY) || numericX < 0 || numericX > 100 || numericY < 0 || numericY > 100) {
-      setError('Enter a valid mm:ss time, player, outcome, and pitch coordinates between 0 and 100.')
+    const numericX = x.trim() ? Number(x) : null
+    const numericY = y.trim() ? Number(y) : null
+    if (seconds === null || !player.trim() || !outcome.trim()
+      || (numericX !== null && (!Number.isFinite(numericX) || numericX < 0 || numericX > 100))
+      || (numericY !== null && (!Number.isFinite(numericY) || numericY < 0 || numericY > 100))) {
+      setError('Enter a valid mm:ss time, player, outcome, and optional pitch coordinates between 0 and 100.')
       return
     }
     onSave({
@@ -627,6 +784,7 @@ function EventEditor({ event, onClose, onSave }: { event: MatchEvent | null; onC
       confidence: event?.confidence ?? null,
       x: numericX,
       y: numericY,
+      videoName: event?.videoName,
     })
   }
 
@@ -644,8 +802,8 @@ function EventEditor({ event, onClose, onSave }: { event: MatchEvent | null; onC
             <label className="wide-field">Outcome <input value={outcome} onChange={(change) => setOutcome(change.target.value)} placeholder="e.g. Won possession, Score, Wide" /></label>
             <label>Status<select value={status} onChange={(change) => setStatus(change.target.value as EventStatus)}><option value="needs_review">Needs review</option><option value="confirmed">Confirmed</option></select></label>
             <label>Source <input value={event?.source ?? 'manual'} readOnly /></label>
-            <label>Pitch X (0–100) <input type="number" min="0" max="100" value={x} onChange={(change) => setX(change.target.value)} /></label>
-            <label>Pitch Y (0–100) <input type="number" min="0" max="100" value={y} onChange={(change) => setY(change.target.value)} /></label>
+            <label>Pitch X (0–100, optional) <input type="number" min="0" max="100" value={x} onChange={(change) => setX(change.target.value)} /></label>
+            <label>Pitch Y (0–100, optional) <input type="number" min="0" max="100" value={y} onChange={(change) => setY(change.target.value)} /></label>
           </div>
           {error && <p className="form-error" role="alert">{error}</p>}
           <div className="modal-footer"><span><SourceBadge source={event?.source ?? 'manual'} /></span><div><button type="button" className="button button-quiet" onClick={onClose}>Cancel</button><button type="submit" className="button button-primary">Save event</button></div></div>
