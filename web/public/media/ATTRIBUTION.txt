@@ -1,0 +1,9 @@
+Video: Detroit Wolfetones v. Cleveland St. Jarlath's video
+Creator: Michael Barera
+Source: https://commons.wikimedia.org/wiki/File:Detroit_Wolfetones_v._Cleveland_St._Jarlath%27s_video.ogv
+License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+License URL: https://creativecommons.org/licenses/by-sa/4.0/
+Changes: Re-encoded from Ogg/Theora to MP4/H.264 with AAC audio; footage and duration were not edited.
+
+This adapted video is distributed under CC BY-SA 4.0. The source page notes that
+personality rights may apply; no endorsement by the creator is implied.

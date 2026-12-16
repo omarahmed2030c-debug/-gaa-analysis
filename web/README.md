@@ -1,32 +1,38 @@
-# React + TypeScript + Vite
+# Sideline · Gaelic football analysis demo
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+The app demonstrates manual event review, event seeking, approximate pitch
+locations, a clip timeline, event mix charts, CSV/JSON export, and a feature
+status page. On mobile, primary navigation moves to the bottom of the screen.
 
-Currently, two official plugins are available:
+## Default video and event annotations
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+The 46-second video is “Detroit Wolfetones v. Cleveland St. Jarlath's video”
+by Michael Barera, from [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Detroit_Wolfetones_v._Cleveland_St._Jarlath%27s_video.ogv).
+It is licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+The bundled MP4 is a format conversion; see `public/media/ATTRIBUTION.txt`.
+The visible tags are manual annotations of this short clip, not match-wide
+statistics. Player IDs and outcomes are left unassigned when unclear. No AI
+detection runs in this demo; detection remains planned until tested.
 
-## React Compiler
+## Run locally
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```sh
+npm install
+npm run dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Edits are saved in the current browser's local storage. An optional uploaded
+video preview stays in the browser and is not sent to a server.
+
+## Verify
+
+```sh
+npm test
+npm run lint
+npm run build
+```
+
+## Deploy to Vercel
+
+Set the Vercel **Root Directory** to `web`. Build command: `npm run build`.
+Output directory: `dist`. No environment variables are required.

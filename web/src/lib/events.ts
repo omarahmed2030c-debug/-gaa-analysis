@@ -8,7 +8,7 @@ export interface MatchEvent {
   time: string
   timeSeconds: number
   player: string
-  team: 'Home' | 'Away'
+  team: 'Home' | 'Away' | 'Unknown'
   outcome: string
   status: EventStatus
   source: EventSource
@@ -17,7 +17,13 @@ export interface MatchEvent {
   y: number
 }
 
-const sampleEvents: MatchEvent[] = [
+const manualClipEvents: MatchEvent[] = [
+  { id: 'manual-clip-break-13', type: 'Break', time: '00:13', timeSeconds: 13, player: 'Unidentified', team: 'Unknown', outcome: 'Midfield contest; possession outcome unclear', status: 'confirmed', source: 'manual', confidence: null, x: 51, y: 46 },
+  { id: 'manual-clip-break-18', type: 'Break', time: '00:18', timeSeconds: 18, player: 'Unidentified', team: 'Unknown', outcome: 'Contested ball; player and winner unclear', status: 'confirmed', source: 'manual', confidence: null, x: 55, y: 53 },
+  { id: 'manual-clip-shot-28', type: 'Shot', time: '00:28', timeSeconds: 28, player: 'Unidentified', team: 'Home', outcome: 'Point (as credited in the source description)', status: 'confirmed', source: 'manual', confidence: null, x: 80, y: 50 },
+]
+
+const legacySeedRecords: MatchEvent[] = [
   { id: 'sample-1', type: 'Kickout', time: '02:18', timeSeconds: 138, player: 'Player 01', team: 'Home', outcome: 'Won by Home', status: 'needs_review', source: 'sample', confidence: null, x: 54, y: 29 },
   { id: 'sample-2', type: 'Turnover', time: '04:42', timeSeconds: 282, player: 'Player 07', team: 'Away', outcome: 'Away possession', status: 'needs_review', source: 'sample', confidence: null, x: 63, y: 57 },
   { id: 'sample-3', type: 'Shot', time: '06:09', timeSeconds: 369, player: 'Player 11', team: 'Home', outcome: 'Point', status: 'confirmed', source: 'sample', confidence: null, x: 78, y: 40 },
@@ -27,28 +33,53 @@ const sampleEvents: MatchEvent[] = [
   { id: 'sample-7', type: 'Shot', time: '18:46', timeSeconds: 1126, player: 'Player 14', team: 'Away', outcome: 'Wide', status: 'confirmed', source: 'sample', confidence: null, x: 72, y: 72 },
   { id: 'sample-8', type: 'Kickout', time: '21:10', timeSeconds: 1270, player: 'Player 01', team: 'Home', outcome: 'Won by Home', status: 'needs_review', source: 'sample', confidence: null, x: 57, y: 66 },
 ]
-
+const legacySeedSignatures = new Map(legacySeedRecords.map((event) => [event.id, eventSignature(event)]))
+const storageKey = 'gaa-demo-events-v2'
 const validTypes = new Set<EventType>(['Kickout', 'Shot', 'Turnover', 'Free', 'Break'])
 const validSources = new Set<EventSource>(['manual', 'ai_experimental', 'sample'])
 const validStatuses = new Set<EventStatus>(['needs_review', 'confirmed'])
 
 export function getInitialEvents(): MatchEvent[] {
-  return sampleEvents.map((event) => ({ ...event }))
+  return manualClipEvents.map((event) => ({ ...event }))
 }
 
 export function getStoredEvents(): MatchEvent[] {
   try {
-    const stored = window.localStorage.getItem('gaa-demo-events')
-    if (!stored) return getInitialEvents()
+    const stored = window.localStorage.getItem(storageKey)
+    if (!stored) return migrateLegacyEvents()
     const parsed: unknown = JSON.parse(stored)
     if (!Array.isArray(parsed) || !parsed.every(isMatchEvent)) {
-      window.localStorage.removeItem('gaa-demo-events')
+      window.localStorage.removeItem(storageKey)
       return getInitialEvents()
     }
     return parsed
   } catch {
     return getInitialEvents()
   }
+}
+
+function migrateLegacyEvents(): MatchEvent[] {
+  const legacy = window.localStorage.getItem('gaa-demo-events')
+  if (!legacy) return getInitialEvents()
+  const parsed: unknown = JSON.parse(legacy)
+  if (!Array.isArray(parsed) || !parsed.every(isMatchEvent)) return getInitialEvents()
+
+  const preserved = parsed.filter((event) => !isLegacySeed(event))
+  const existingIds = new Set(preserved.map((event) => event.id))
+  const migrated = [
+    ...getInitialEvents().filter((event) => !existingIds.has(event.id)),
+    ...preserved,
+  ]
+  window.localStorage.setItem(storageKey, JSON.stringify(migrated))
+  return migrated
+}
+
+function eventSignature(event: MatchEvent) {
+  return [event.type, event.time, event.timeSeconds, event.player, event.team, event.outcome, event.status, event.source, event.confidence, event.x, event.y].join('|')
+}
+
+function isLegacySeed(event: MatchEvent) {
+  return legacySeedSignatures.get(event.id) === eventSignature(event)
 }
 
 export function isMatchEvent(value: unknown): value is MatchEvent {
@@ -59,7 +90,7 @@ export function isMatchEvent(value: unknown): value is MatchEvent {
     && typeof event.time === 'string'
     && typeof event.timeSeconds === 'number' && Number.isFinite(event.timeSeconds)
     && typeof event.player === 'string'
-    && (event.team === 'Home' || event.team === 'Away')
+    && (event.team === 'Home' || event.team === 'Away' || event.team === 'Unknown')
     && typeof event.outcome === 'string'
     && typeof event.status === 'string' && validStatuses.has(event.status as EventStatus)
     && typeof event.source === 'string' && validSources.has(event.source as EventSource)

@@ -12,11 +12,12 @@ import {
   type MatchEvent,
 } from './lib/events'
 
-type View = 'match' | 'review' | 'clips'
+type View = 'match' | 'review' | 'clips' | 'status'
 
 const eventTypes: EventType[] = ['Kickout', 'Shot', 'Turnover', 'Free', 'Break']
+const clipDurationSeconds = 45.8
 
-function Icon({ name }: { name: 'mark' | 'grid' | 'check' | 'film' | 'download' | 'plus' | 'pin' | 'play' | 'close' }) {
+function Icon({ name }: { name: 'mark' | 'grid' | 'check' | 'film' | 'download' | 'plus' | 'pin' | 'play' | 'close' | 'activity' | 'chart' }) {
   const common = {
     width: 18,
     height: 18,
@@ -36,6 +37,8 @@ function Icon({ name }: { name: 'mark' | 'grid' | 'check' | 'film' | 'download' 
   if (name === 'download') return <svg {...common}><path d="M12 3v12m-5-5 5 5 5-5M4 20h16" /></svg>
   if (name === 'plus') return <svg {...common}><path d="M12 5v14M5 12h14" /></svg>
   if (name === 'pin') return <svg {...common}><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" /></svg>
+  if (name === 'activity') return <svg {...common}><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>
+  if (name === 'chart') return <svg {...common}><path d="M4 19V5m0 14h16" /><path d="M8 15v-3m4 3V7m4 8v-6m4 6V4" /></svg>
   if (name === 'play') return <svg {...common}><path d="m9 6 10 6-10 6z" /></svg>
   return <svg {...common}><path d="m6 6 12 12M18 6 6 18" /></svg>
 }
@@ -60,6 +63,7 @@ function App() {
   const [notice, setNotice] = useState('')
   const videoRef = useRef<HTMLVideoElement>(null)
   const uploadRef = useRef<HTMLInputElement>(null)
+  const pendingEventRef = useRef<MatchEvent | null>(null)
   const objectUrl = useMemo(() => localVideo ? URL.createObjectURL(localVideo) : '', [localVideo])
 
   useEffect(() => {
@@ -77,8 +81,8 @@ function App() {
 
   const reviewCount = events.filter((event) => event.status === 'needs_review').length
   const shots = events.filter((event) => event.type === 'Shot').length
-  const kickouts = events.filter((event) => event.type === 'Kickout')
-  const kickoutWins = kickouts.filter((event) => event.outcome.toLowerCase().includes('won')).length
+  const breaks = events.filter((event) => event.type === 'Break').length
+  const manualCount = events.filter((event) => event.source === 'manual').length
   const selectedEvent = events.find((event) => event.id === selectedId) ?? events[0]
   const visibleEvents = events.filter((event) => {
     if (filter !== 'all' && event.status !== filter) return false
@@ -87,18 +91,36 @@ function App() {
   })
 
   useEffect(() => {
-    if (view !== 'clips' || !localVideo || !selectedEvent || selectedEvent.source === 'sample') return
+    if (view !== 'clips' || !pendingEventRef.current) return
     const video = videoRef.current
-    if (!video || !Number.isFinite(video.duration) || selectedEvent.timeSeconds >= video.duration) return
-    video.currentTime = selectedEvent.timeSeconds
-    void video.play().catch(() => undefined)
+    if (!video) return
+    const seek = () => seekToEvent(video)
+    if (video.readyState >= 1) seek()
+    else {
+      video.addEventListener('loadedmetadata', seek, { once: true })
+      return () => video.removeEventListener('loadedmetadata', seek)
+    }
   }, [view, selectedEvent, localVideo])
+
+  function seekToEvent(video: HTMLVideoElement) {
+    const event = pendingEventRef.current
+    if (!event) return
+    pendingEventRef.current = null
+    if (!Number.isFinite(video.duration) || event.timeSeconds >= video.duration) {
+      setNotice('That timestamp is outside the currently loaded video.')
+      return
+    }
+    video.currentTime = event.timeSeconds
+    void video.play().catch(() => {
+      if (video.isConnected) setNotice('Playback was blocked. Press play on the video to continue.')
+    })
+  }
 
   function updateEvents(updater: (current: MatchEvent[]) => MatchEvent[]) {
     const updated = updater(events)
     setEvents(updated)
     try {
-      window.localStorage.setItem('gaa-demo-events', JSON.stringify(updated))
+      window.localStorage.setItem('gaa-demo-events-v2', JSON.stringify(updated))
     } catch {
       setNotice('Could not save changes in this browser. Export your data to keep it.')
     }
@@ -110,12 +132,18 @@ function App() {
       setNotice('Sample timestamps are illustrative and are not linked to match footage.')
       return
     }
-    const video = videoRef.current
-    const seconds = event.timeSeconds
-    if (video && Number.isFinite(seconds) && seconds < video.duration) {
-      video.currentTime = seconds
-      void video.play().catch(() => undefined)
+    if (localVideo) {
+      setNotice('These manual timestamps refer to the bundled Commons clip. Switch back to the demo clip to seek them.')
+      return
     }
+    const video = videoRef.current
+    pendingEventRef.current = event
+    if (!video) {
+      setView('clips')
+      return
+    }
+    if (video.readyState >= 1) seekToEvent(video)
+    else video.addEventListener('loadedmetadata', () => seekToEvent(video), { once: true })
   }
 
   function saveEvent(event: MatchEvent) {
@@ -159,14 +187,17 @@ function App() {
           <button className={`nav-item ${view === 'clips' ? 'active' : ''}`} onClick={() => setView('clips')}>
             <Icon name="film" /><span>Clips & events</span>
           </button>
+          <button className={`nav-item ${view === 'status' ? 'active' : ''}`} onClick={() => setView('status')}>
+            <Icon name="activity" /><span>Feature status</span>
+          </button>
         </nav>
 
         <div className="sidebar-spacer" />
         <section className="experiment-card">
           <div className="experiment-top"><span className="status-dot" /> EXPERIMENT</div>
           <h3>Kickout detection</h3>
-          <p>No video found in <code>/samples</code>. No detector has run.</p>
-          <span className="experiment-state">Waiting for footage</span>
+          <p>AI event detection is not enabled. The demo clip is manually tagged.</p>
+          <span className="experiment-state">Planned · not tested</span>
         </section>
         <div className="sidebar-foot">
           <span className="avatar">JD</span>
@@ -177,7 +208,7 @@ function App() {
 
       <main className="main-area">
         <header className="topbar">
-          <div className="breadcrumbs"><span>Matches</span><b>/</b><strong>Sample match</strong></div>
+          <div className="breadcrumbs"><span>Media library</span><b>/</b><strong>Detroit v Cleveland</strong></div>
           <div className="topbar-actions">
             <span className="save-state"><span className="save-dot" /> Saved locally</span>
             <button className="button button-quiet" onClick={() => downloadCsv(events)}><Icon name="download" /> CSV</button>
@@ -189,36 +220,36 @@ function App() {
           <div className="match-heading">
             <div>
               <div className="eyebrow">GAELIC FOOTBALL <span className="eyebrow-divider">/</span> DEMO DATASET</div>
-              <h1>{view === 'review' ? 'Review queue' : view === 'clips' ? 'Clips & events' : 'Match analysis'}</h1>
-              <p className="match-subtitle">Sample Match <span>·</span> 14 Jun 2025 <span>·</span> Senior Championship</p>
+              <h1>{view === 'review' ? 'Review queue' : view === 'clips' ? 'Clips & events' : view === 'status' ? 'Feature status' : 'Match analysis'}</h1>
+              <p className="match-subtitle">Detroit Wolfetones (white) v Cleveland St. Jarlath’s (yellow) <span>·</span> 10 Jul 2009 <span>·</span> 46-second clip</p>
             </div>
-            <button className="button button-primary" onClick={() => setEditing('new')}><Icon name="plus" /> Add event</button>
+            {view !== 'status' && <button className="button button-primary" onClick={() => setEditing('new')}><Icon name="plus" /> Add event</button>}
           </div>
 
           <div className="data-notice">
             <span className="notice-icon">i</span>
-            <p><strong>Illustrative sample data.</strong> Events and figures below are examples only—not results from footage or an AI model.</p>
-            <span className="notice-legend"><i className="legend-sample" /> Sample <i className="legend-manual" /> Manual <i className="legend-ai" /> AI experimental</span>
+            <p><strong>Manually tagged clip.</strong> Player identities and unclear outcomes are left unassigned; no AI detection has run.</p>
+            <span className="notice-legend"><i className="legend-manual" /> Manual annotations</span>
           </div>
 
-          {view !== 'clips' && (
-            <section className="metrics-grid" aria-label="Sample match metrics">
-              <Metric label="Events logged" value={String(events.length).padStart(2, '0')} detail="Across 5 event types" accent="mint" />
-              <Metric label="Needs review" value={String(reviewCount).padStart(2, '0')} detail="Sample review items" accent="amber" />
-              <Metric label="Shots" value={String(shots).padStart(2, '0')} detail="Illustrative sample" accent="blue" />
-              <Metric label="Kickout wins" value={kickouts.length ? `${Math.round((kickoutWins / kickouts.length) * 100)}%` : '—'} detail={`${kickoutWins} of ${kickouts.length} sample kickouts`} accent="purple" />
+          {view === 'match' && (
+            <section className="metrics-grid" aria-label="Clip metrics">
+              <Metric label="Manual tags" value={String(manualCount).padStart(2, '0')} detail="In this 46-second clip" accent="mint" />
+              <Metric label="Shots" value={String(shots).padStart(2, '0')} detail="Point shown in source clip" accent="blue" />
+              <Metric label="Breaks" value={String(breaks).padStart(2, '0')} detail="Player/outcome unassigned" accent="amber" />
+              <Metric label="Clip length" value="00:46" detail="Wikimedia Commons video" accent="purple" />
             </section>
           )}
 
           {view === 'clips' ? (
             <section className="clip-library-layout">
               <div className="panel clip-library-panel">
-                <PanelHeading title="Event clips" subtitle={`${events.length} illustrative entries`} />
+                <PanelHeading title="Manual event tags" subtitle={`${events.length} timestamped moments · this clip only`} />
                 <div className="clip-list">
                   {events.map((event) => (
                     <button className={`clip-row ${selectedId === event.id ? 'selected' : ''}`} key={event.id} onClick={() => chooseEvent(event)}>
                       <span className={`clip-type-dot type-${event.type.toLowerCase()}`} />
-                      <span className="clip-row-main"><strong>{event.type}</strong><small>{event.team} · {event.player}</small></span>
+                      <span className="clip-row-main"><strong>{event.type}</strong><small>{teamLabel(event.team)} · {event.player}</small></span>
                       <span className="clip-time">{event.time}</span>
                       <SourceBadge source={event.source} />
                     </button>
@@ -239,8 +270,8 @@ function App() {
             <>
               <section className="analysis-grid">
                 <div className="panel pitch-panel">
-                  <PanelHeading title="Event map" subtitle="Select a marker to inspect an event" action={<span className="coordinate-note"><Icon name="pin" /> Pitch coordinates illustrative</span>} />
-                  <PitchMap events={events} selectedId={selectedEvent?.id ?? ''} onSelect={(event) => { chooseEvent(event); setView('clips') }} />
+                  <PanelHeading title="Event map" subtitle="Approximate positions for the tagged moments" action={<span className="coordinate-note"><Icon name="pin" /> Clip-level only</span>} />
+                  <PitchMap events={events} selectedId={selectedEvent?.id ?? ''} onSelect={chooseEvent} />
                   <div className="map-footer">
                     <div className="map-legend">
                       {eventTypes.map((type) => <span key={type}><i className={`legend-point point-${type.toLowerCase()}`} />{type}</span>)}
@@ -248,27 +279,41 @@ function App() {
                     <span className="attack-direction">ATTACK <b>→</b></span>
                   </div>
                 </div>
-                <div className="panel queue-panel">
+                <VideoPanel
+                  event={selectedEvent}
+                  objectUrl={objectUrl}
+                  localVideo={localVideo}
+                  videoRef={videoRef}
+                  uploadRef={uploadRef}
+                  onUpload={handleUpload}
+                  onClear={() => setLocalVideo(null)}
+                />
+              </section>
+
+              <section className="insights-grid">
+                <EventBreakdown events={events} />
+                <section className="panel queue-panel">
                   <PanelHeading
                     title="Review queue"
-                    subtitle="Confirm or edit sample events"
-                    action={<button className="text-action" onClick={() => setView('review')}>View all <span>→</span></button>}
+                    subtitle={`${reviewCount} event${reviewCount === 1 ? '' : 's'} awaiting analyst review`}
+                    action={<button className="text-action" onClick={() => setView('review')}>Open queue <span>→</span></button>}
                   />
                   <div className="queue-list">
                     {events.filter((event) => event.status === 'needs_review').slice(0, 4).map((event) => (
                       <QueueRow key={event.id} event={event} selected={selectedEvent?.id === event.id} onSelect={() => chooseEvent(event)} onEdit={() => setEditing(event)} />
                     ))}
-                    {reviewCount === 0 && <div className="empty-state">No events need review.</div>}
+                    {reviewCount === 0 && <div className="empty-state">All clip tags are confirmed. No AI suggestions are present.</div>}
                   </div>
-                  <button className="queue-footer" onClick={() => setView('review')}>Open review queue <span>→</span></button>
-                </div>
+                </section>
               </section>
 
+              <TimelinePanel events={events} selectedId={selectedEvent?.id ?? ''} onSelect={chooseEvent} />
+
             </>
-          ) : (
+          ) : view === 'review' ? (
             <section className="panel full-event-panel">
               <div className="table-heading">
-                <PanelHeading title="Events to review" subtitle={`${reviewCount} sample items`} />
+                <PanelHeading title="Events to review" subtitle={`${reviewCount} manually tagged clip events`} />
                 <div className="filter-control" role="group" aria-label="Filter by status">
                   {(['all', 'needs_review', 'confirmed'] as const).map((value) => (
                     <button className={filter === value ? 'chosen' : ''} key={value} onClick={() => setFilter(value)}>
@@ -279,11 +324,13 @@ function App() {
               </div>
               <EventTable events={visibleEvents} selectedId={selectedEvent?.id ?? ''} onSelect={chooseEvent} onEdit={setEditing} onConfirm={confirmEvent} />
             </section>
+          ) : (
+            <FeatureStatus />
           )}
 
           {view === 'match' && <section className="panel event-table-panel">
             <div className="table-heading">
-              <PanelHeading title="Recent events" subtitle={`${visibleEvents.length} entries · sample dataset`} />
+              <PanelHeading title="Tagged moments" subtitle={`${visibleEvents.length} entries · manual clip annotations`} />
               <div className="table-actions">
                 <select aria-label="Filter by event type" onChange={(event) => {
                   const type = event.target.value
@@ -304,6 +351,13 @@ function App() {
         </div>
       </main>
 
+      <nav className="mobile-nav" aria-label="Primary navigation">
+        <MobileNavItem active={view === 'match'} icon="grid" label="Match" onClick={() => setView('match')} />
+        <MobileNavItem active={view === 'review'} icon="check" label="Review" badge={reviewCount} onClick={() => setView('review')} />
+        <MobileNavItem active={view === 'clips'} icon="film" label="Clips" onClick={() => setView('clips')} />
+        <MobileNavItem active={view === 'status'} icon="activity" label="Status" onClick={() => setView('status')} />
+      </nav>
+
       {editing && <EventEditor event={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSave={saveEvent} />}
       {notice && <div className="toast" role="status">{notice}</div>}
     </div>
@@ -314,8 +368,125 @@ function Metric({ label, value, detail, accent }: { label: string; value: string
   return <article className={`metric-card metric-${accent}`}><div className="metric-label">{label}<span className="metric-dot" /></div><strong>{value}</strong><small>{detail}</small></article>
 }
 
+function teamLabel(team: MatchEvent['team']) {
+  if (team === 'Home') return 'Detroit'
+  if (team === 'Away') return 'Cleveland'
+  return 'Unassigned'
+}
+
+function MobileNavItem({ active, icon, label, badge, onClick }: { active: boolean; icon: 'grid' | 'check' | 'film' | 'activity'; label: string; badge?: number; onClick: () => void }) {
+  return (
+    <button className={`mobile-nav-item ${active ? 'active' : ''}`} onClick={onClick} aria-current={active ? 'page' : undefined}>
+      <span className="mobile-nav-icon"><Icon name={icon} />{badge ? <i>{badge}</i> : null}</span>
+      <span>{label}</span>
+    </button>
+  )
+}
+
 function PanelHeading({ title, subtitle, action }: { title: string; subtitle: string; action?: ReactNode }) {
   return <div className="panel-heading"><div><h2>{title}</h2><p>{subtitle}</p></div>{action}</div>
+}
+
+function EventBreakdown({ events }: { events: MatchEvent[] }) {
+  const counts = eventTypes.map((type) => ({ type, count: events.filter((event) => event.type === type).length }))
+  const peak = Math.max(1, ...counts.map(({ count }) => count))
+
+  return (
+    <section className="panel breakdown-panel">
+      <PanelHeading title="Event mix" subtitle="Manually tagged moments in this clip" action={<span className="chart-total">{events.length} tags</span>} />
+      <div className="bar-chart">
+        {counts.map(({ type, count }) => (
+          <div className="bar-row" key={type}>
+            <span className="bar-label">{type}</span>
+            <span className="bar-track"><i className={`bar-fill fill-${type.toLowerCase()}`} style={{ width: `${count === 0 ? 0 : Math.max(10, (count / peak) * 100)}%` }} /></span>
+            <strong>{count}</strong>
+          </div>
+        ))}
+      </div>
+      <p className="chart-footnote">These counts describe the selected 46-second highlight, not a full match.</p>
+    </section>
+  )
+}
+
+function TimelinePanel({ events, selectedId, onSelect }: { events: MatchEvent[]; selectedId: string; onSelect: (event: MatchEvent) => void }) {
+  return (
+    <section className="panel timeline-panel">
+      <PanelHeading title="Clip timeline" subtitle="Select a marker to jump to that manually tagged moment" action={<span className="clip-length">00:46</span>} />
+      <div className="timeline-track" role="group" aria-label="Manually tagged event timeline">
+        <div className="timeline-rail" />
+        {events.map((event) => (
+          <button
+            className={`timeline-marker type-${event.type.toLowerCase()} ${selectedId === event.id ? 'selected' : ''}`}
+            key={event.id}
+            style={{ left: `${Math.min(98, (event.timeSeconds / clipDurationSeconds) * 100)}%` }}
+            onClick={() => onSelect(event)}
+            aria-label={`Play ${event.type} at ${event.time}`}
+            title={`${event.type} · ${event.time}`}
+          />
+        ))}
+      </div>
+      <div className="timeline-scale"><span>00:00</span><span>00:15</span><span>00:30</span><span>00:46</span></div>
+      <div className="timeline-events">
+        {events.map((event) => (
+          <button className={`timeline-event ${selectedId === event.id ? 'selected' : ''}`} key={event.id} onClick={() => onSelect(event)}>
+            <i className={`type-${event.type.toLowerCase()}`} /><span>{event.type}</span><strong>{event.time}</strong>
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function FeatureStatus() {
+  const groups = [
+    {
+      status: 'Working',
+      description: 'Available in this demo now',
+      items: [
+        ['Video playback', 'A Commons-licensed clip loads by default; local preview is also available.'],
+        ['Manual event review', 'Edit and confirm timestamps, type, team, outcome, and approximate location.'],
+        ['Jump-to-event', 'Selecting a tag seeks and plays the matching clip timestamp.'],
+        ['Exports', 'Download the current event list as CSV or JSON.'],
+      ],
+    },
+    {
+      status: 'Experimental',
+      description: 'Useful for demonstration, not calibrated for analysis',
+      items: [
+        ['Pitch map positions', 'Hand-entered approximate coordinates; no camera calibration or tracking.'],
+        ['Short-clip summaries', 'Counts describe this highlight only and should not be read as match statistics.'],
+      ],
+    },
+    {
+      status: 'Planned',
+      description: 'Not implemented or tested against match footage',
+      items: [
+        ['AI event detection', 'Kickouts and other events remain planned until a representative test set is evaluated.'],
+        ['Player identification', 'No automatic player tracking or jersey recognition is active.'],
+        ['Automatic clips and seasons', 'Clip extraction and multi-match/season analytics are future work.'],
+      ],
+    },
+  ]
+
+  return (
+    <section className="status-page">
+      <div className="status-intro">
+        <span className="status-intro-mark"><Icon name="activity" /></span>
+        <div><h2>Honest status, no hidden automation</h2><p>Only analyst-entered tags are shown in this demo. No AI detection has been run.</p></div>
+      </div>
+      <div className="status-grid">
+        {groups.map((group) => (
+          <article className={`panel status-card status-card-${group.status.toLowerCase()}`} key={group.status}>
+            <div className="status-card-heading"><span className="status-pip" /><div><h3>{group.status}</h3><p>{group.description}</p></div></div>
+            <div className="status-items">
+              {group.items.map(([title, detail]) => <div className="status-item" key={title}><strong>{title}</strong><p>{detail}</p></div>)}
+            </div>
+          </article>
+        ))}
+      </div>
+      <p className="status-footnote">Automation will be promoted from Planned only after testing on representative, permission-cleared footage.</p>
+    </section>
+  )
 }
 
 function PitchMap({ events, selectedId, onSelect }: { events: MatchEvent[]; selectedId: string; onSelect: (event: MatchEvent) => void }) {
@@ -380,7 +551,7 @@ function EventTable({ events, selectedId, onSelect, onEdit, onConfirm }: {
               <td className="time-cell">{event.time}</td>
               <td><span className={`table-event-dot type-${event.type.toLowerCase()}`} />{event.type}</td>
               <td>{event.player}</td>
-              <td><span className={`team-pill team-${event.team.toLowerCase()}`}>{event.team}</span></td>
+              <td><span className={`team-pill team-${event.team.toLowerCase()}`}>{teamLabel(event.team)}</span></td>
               <td>{event.outcome}</td>
               <td className="confidence-cell">{event.confidence === null ? '—' : `${Math.round(event.confidence * 100)}%`}</td>
               <td><SourceBadge source={event.source} /></td>
@@ -409,19 +580,15 @@ function VideoPanel({ event, objectUrl, localVideo, videoRef, uploadRef, onUploa
 }) {
   return (
     <div className="panel video-panel">
-      <PanelHeading title="Video preview" subtitle={event ? `${event.type} · ${event.time}` : 'Select an event'} action={localVideo ? <button className="text-action" onClick={onClear}>Remove video</button> : undefined} />
-      {objectUrl ? (
-        <video ref={videoRef} className="video-player" src={objectUrl} controls playsInline />
-      ) : (
-        <div className="video-empty">
-          <div className="video-empty-icon"><Icon name="film" /></div>
-          <strong>No match footage loaded</strong>
-          <p>Upload a local video to preview it. Sample event times are placeholders and will not seek the video.</p>
-          <button className="button button-secondary" onClick={() => uploadRef.current?.click()}><Icon name="plus" /> Choose video</button>
-          <input ref={uploadRef} className="visually-hidden" type="file" accept="video/*" onChange={(change) => onUpload(change.target.files?.[0])} />
-        </div>
-      )}
-      {localVideo && <div className="local-video-note"><span className="save-dot" />{localVideo.name} · previewed in this browser only</div>}
+      <PanelHeading title="Match footage" subtitle={event ? `${event.type} · ${event.time}` : 'Detroit v Cleveland · 10 Jul 2009'} action={localVideo ? <button className="text-action" onClick={onClear}>Use demo clip</button> : undefined} />
+      <video ref={videoRef} className="video-player" src={objectUrl || '/media/gaelic-football-point.mp4'} controls playsInline preload="metadata" poster="/media/gaelic-football-point-poster.jpg" />
+      {!localVideo && <div className="video-credit">
+        <span className="save-dot" />
+        <span>Video: Michael Barera · <a href="https://commons.wikimedia.org/wiki/File:Detroit_Wolfetones_v._Cleveland_St._Jarlath%27s_video.ogv" target="_blank" rel="noreferrer">Wikimedia Commons</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a></span>
+      </div>}
+      {localVideo
+        ? <div className="local-video-note">{localVideo.name} · local preview only; the bundled event tags still refer to the demo clip</div>
+        : <div className="video-actions"><button className="text-action" onClick={() => uploadRef.current?.click()}>Preview another local video</button><input ref={uploadRef} className="visually-hidden" type="file" accept="video/*" onChange={(change) => onUpload(change.target.files?.[0])} /></div>}
       {event && <div className="selected-event-detail"><span className={`clip-type-dot type-${event.type.toLowerCase()}`} /><div><strong>{event.type}</strong><small>{event.outcome} · {event.player}</small></div><SourceBadge source={event.source} /></div>}
     </div>
   )
@@ -431,7 +598,7 @@ function EventEditor({ event, onClose, onSave }: { event: MatchEvent | null; onC
   const [type, setType] = useState<EventType>(event?.type ?? 'Kickout')
   const [time, setTime] = useState(event?.time ?? '00:00')
   const [player, setPlayer] = useState(event?.player ?? '')
-  const [team, setTeam] = useState<'Home' | 'Away'>(event?.team ?? 'Home')
+  const [team, setTeam] = useState<'Home' | 'Away' | 'Unknown'>(event?.team ?? 'Home')
   const [outcome, setOutcome] = useState(event?.outcome ?? '')
   const [status, setStatus] = useState<EventStatus>(event?.status ?? 'needs_review')
   const [x, setX] = useState(String(event?.x ?? 50))
@@ -473,7 +640,7 @@ function EventEditor({ event, onClose, onSave }: { event: MatchEvent | null; onC
             <label>Event type<select value={type} onChange={(change) => setType(change.target.value as EventType)}>{eventTypes.map((item) => <option key={item}>{item}</option>)}</select></label>
             <label>Video time <input value={time} onChange={(change) => setTime(change.target.value)} placeholder="mm:ss" /></label>
             <label>Player <input value={player} onChange={(change) => setPlayer(change.target.value)} placeholder="Player number or name" /></label>
-            <label>Team<select value={team} onChange={(change) => setTeam(change.target.value as 'Home' | 'Away')}><option>Home</option><option>Away</option></select></label>
+            <label>Team<select value={team} onChange={(change) => setTeam(change.target.value as 'Home' | 'Away' | 'Unknown')}><option value="Home">Detroit (white)</option><option value="Away">Cleveland (yellow)</option><option value="Unknown">Unassigned</option></select></label>
             <label className="wide-field">Outcome <input value={outcome} onChange={(change) => setOutcome(change.target.value)} placeholder="e.g. Won possession, Score, Wide" /></label>
             <label>Status<select value={status} onChange={(change) => setStatus(change.target.value as EventStatus)}><option value="needs_review">Needs review</option><option value="confirmed">Confirmed</option></select></label>
             <label>Source <input value={event?.source ?? 'manual'} readOnly /></label>

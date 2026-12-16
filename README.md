@@ -3,9 +3,14 @@
 The demo app lives in [`web/`](./web). It includes a review queue, editable
 events, a pitch map, browser-local video preview, and CSV/JSON export.
 
-All initial entries are explicitly labelled **sample** and are illustrative
-only. This repository does not contain a video under `/samples`; no kickout
-detection experiment has been run and no AI-generated event results are shown.
+The default video is a 46-second Gaelic football clip by Michael Barera from
+[Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Detroit_Wolfetones_v._Cleveland_St._Jarlath%27s_video.ogv),
+licensed CC BY-SA 4.0. The bundled MP4 is a format conversion; attribution and
+licence details are in [`web/public/media/ATTRIBUTION.txt`](./web/public/media/ATTRIBUTION.txt).
+The included timeline entries are manual annotations of this clip. They are
+not AI detections or full-match statistics, and player identities/outcomes are
+left unassigned where they are unclear. AI event detection is planned but has
+not been tested.
 
 ## Run locally
 
@@ -15,8 +20,8 @@ npm install
 npm run dev
 ```
 
-Edits are saved in the current browser's local storage. Video preview is local
-to the browser and does not upload footage.
+Edits are saved in the current browser's local storage. Uploaded video previews
+are local to the browser and are not uploaded.
 
 ## Verify
 
