@@ -14,6 +14,48 @@ integration is Experimental: it can return short-clip candidates for analyst
 review, but no accuracy benchmark has been run. Player identification, pitch
 calibration, and full-match detection remain Planned.
 
+## Demo
+
+[Watch the ~35-second app demo](demo/demo.webm). The preview shows the local
+sample clip, event timeline, review approval, pitch map, and CSV export. AI
+Suggest is not called in the demo.
+
+![Demo video preview](demo/demo-preview.gif)
+
+## Screenshots
+
+The screenshots use the same local sample video and review data as the demo.
+
+### 01 — Upload
+
+The dashboard loads with the local video upload control visible.
+
+![Upload screen](docs/screenshots/01-upload.png)
+
+### 02 — Video and timeline
+
+The uploaded clip preview and interactive event timeline are shown together.
+
+![Video preview and event timeline](docs/screenshots/02-timeline.png)
+
+### 03 — Review queue
+
+Manually tagged events are listed for analyst review.
+
+![Review queue](docs/screenshots/03-review-queue.png)
+
+### 04 — Pitch map
+
+Approximate manually tagged event locations are plotted on the pitch.
+
+![Pitch map](docs/screenshots/04-pitch-map.png)
+
+### 05 — Export
+
+CSV and JSON export actions remain available while reviewing clips.
+
+![Export options](docs/screenshots/05-export.png)
+
 ## Run locally
 
 ```sh
@@ -21,6 +63,11 @@ cd web
 npm install
 npm run dev
 ```
+
+Use `npm run demo:record` to record the local interaction flow and
+`npm run demo:screenshots` to refresh the screenshots and GIF preview. Both
+scripts expect the local Vite server at `http://127.0.0.1:4173`; set
+`DEMO_BASE_URL` to override it.
 
 Edits and accepted AI suggestions are saved in this browser's local storage.
 Video previews are local unless you explicitly press **AI Suggest**, which
